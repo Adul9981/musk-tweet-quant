@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 from musk_tgbot import (
     bj_now,
@@ -39,6 +40,12 @@ ENTRY_WINDOW_MIN_HOURS = float(os.environ.get("MUSK_ENTRY_WINDOW_MIN_HOURS", "48
 POLL_SECONDS = max(30, int(os.environ.get("MUSK_ALERT_POLL_SECONDS", "60")))
 RANGE_ID = re.compile(r"(\d+)\s*-\s*(\d+)")
 RANGE_PLUS = re.compile(r"(\d+)\s*\+")
+HOURLY_WEIGHTS_BJ = [
+    0.0495, 0.0500, 0.0512, 0.0503, 0.0415, 0.0310,
+    0.0263, 0.0335, 0.0350, 0.0295, 0.0240, 0.0256,
+    0.0280, 0.0699, 0.0785, 0.0616, 0.0530, 0.0270,
+    0.0183, 0.0223, 0.0347, 0.0467, 0.0603, 0.0522,
+]
 
 
 def fetch_json(url):
@@ -269,17 +276,27 @@ def compute_market_mu(tracking):
         sum(count for _, count in recent) / recent_hours if recent else overall_per_hour
     )
     blended_per_hour = 0.6 * recent_per_hour + 0.4 * overall_per_hour
-    weight = min(0.8, elapsed_hours / period_hours * 1.2)
     simple_mu = total + overall_per_hour * remaining_hours
-    current_mu = total + blended_per_hour * remaining_hours
-    mu = weight * current_mu + (1 - weight) * simple_mu
+    scenario_mu = total + blended_per_hour * remaining_hours
+    now_bj = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    hour = now_bj.hour
+    minute_fraction = (60 - now_bj.minute) / 60
+    weight_sum = HOURLY_WEIGHTS_BJ[hour] * minute_fraction
+    full_hours_left = max(0, int(remaining_hours) - 1)
+    for offset in range(1, full_hours_left + 1):
+        weight_sum += HOURLY_WEIGHTS_BJ[(hour + offset) % 24]
+    overall_daily = overall_per_hour * 24
+    mu = total + overall_daily * weight_sum
     blended_daily = blended_per_hour * 24
     meta = {
         "elapsed_hours": round(elapsed_hours, 2),
         "remaining_hours": round(remaining_hours, 2),
-        "overall_daily": round(overall_per_hour * 24, 1),
+        "overall_daily": round(overall_daily, 1),
         "recent_daily": round(recent_per_hour * 24, 1),
         "blended_daily": round(blended_daily, 1),
+        "baseline_mu": round(simple_mu, 1),
+        "scenario_mu": round(scenario_mu, 1),
+        "time_weight": round(weight_sum, 3),
         "deviation_pct": round((blended_daily - 43.4) / 43.4 * 100, 1),
         "tracking_id": tracking["id"],
         "tracking_title": tracking["title"],
@@ -439,6 +456,7 @@ def send_entry_window(market, rows, center, mu, stats, meta):
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"期次：{market['title']}\n"
         f"当前推文：{stats.get('total', 0)} 条  预测落点：~{mu:.0f} 条\n"
+        f"近24h加速情景：~{float(meta.get('scenario_mu') or mu):.0f} 条\n"
         f"近期节奏：{daily:.0f} 条/天（偏差 {deviation:+.0f}%）\n\n"
         f"🎯 *当前覆盖结构*\n{format_coverage(rows, center)}\n\n"
         f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
@@ -471,6 +489,7 @@ def send_center_drift(market, rows, center, old_center, old_mu, mu, meta):
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"期次：{market['title']}\n"
         f"预测落点：{old_mu:.1f} → {mu:.1f} 条（{direction} {delta:+.1f}）\n"
+        f"近24h加速情景：~{float(meta.get('scenario_mu') or mu):.0f} 条\n"
         f"中心区间：{center_text}\n"
         f"剩余时间：{market['hours_remaining']:.1f} 小时\n"
         f"近期节奏偏差：{float(meta.get('deviation_pct') or 0):+.0f}%\n\n"
@@ -485,12 +504,13 @@ def send_center_drift(market, rows, center, old_center, old_mu, mu, meta):
     return send_tg(message)
 
 
-def send_snapshot(market, rows, center, mu, stats):
+def send_snapshot(market, rows, center, mu, stats, meta):
     message = (
         "📊 *Musk 当前赔率快照*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"期次：{market['title']}\n"
-        f"累计推文：{stats.get('total', 0)} 条  动态落点：~{mu:.0f} 条\n"
+        f"累计推文：{stats.get('total', 0)} 条  时间加权落点：~{mu:.0f} 条\n"
+        f"近24h加速情景：~{float(meta.get('scenario_mu') or mu):.0f} 条\n"
         f"剩余：{market['hours_remaining']:.1f} 小时  中心：`{center['range']}`\n\n"
         f"🎯 *中心与相邻区间*\n{format_coverage(rows, center)}\n\n"
         f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
@@ -746,12 +766,12 @@ def main():
             raise RuntimeError("no active Elon tweet market found")
         market = normalize_market(event)
         tracking = fetch_matching_tracking(market)
-        mu, _meta, stats = compute_market_mu(tracking)
+        mu, meta, stats = compute_market_mu(tracking)
         rows = analyze_ranges(market, mu)
         center = center_row(rows, mu)
         if not center:
             raise RuntimeError("cannot determine center range")
-        print("sent", send_snapshot(market, rows, center, mu, stats))
+        print("sent", send_snapshot(market, rows, center, mu, stats, meta))
         return
 
     if argv.once:

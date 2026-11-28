@@ -1042,14 +1042,14 @@ export default function App() {
       const prob = getRangeProbability(
         range.parsed!.min,
         range.parsed!.max,
-        mu
+        bestMu
       );
       
       totalProb += prob;
       return { 
         ...range, 
         rawProb: prob, 
-        centerMu: mu,
+        centerMu: bestMu,
         parsed: range.parsed
       };
     });
@@ -1057,11 +1057,11 @@ export default function App() {
     return results.map(item => ({
       ...item,
       realProb: totalProb > 0 ? (item.rawProb / totalProb) * 100 : 0,
-      isCenter: mu >= item.parsed!.min && mu <= item.parsed!.max
+      isCenter: bestMu >= item.parsed!.min && bestMu <= item.parsed!.max
     })).filter(item => item.parsed).sort((a, b) => (a.parsed?.min || 0) - (b.parsed?.min || 0));
-  }, [currentMarket, mu]);
+  }, [currentMarket, bestMu]);
 
-  const predictedCenter = Math.round(mu);
+  const predictedCenter = bestMu;
 
   // Save a price snapshot immediately when analysisData is ready, and on each refresh.
   // Deduplicates within 4 minutes so we don't spam on re-renders.
@@ -1531,10 +1531,10 @@ export default function App() {
             {/* ── 第二行：预测落点 + 精准度 ── */}
             <div className="bg-gradient-to-b from-white to-[#f7fbf9] border border-[#e5e5ea] rounded-2xl p-5 flex items-center justify-between gap-4 shadow-[0_2px_6px_rgba(0,0,0,0.04),0_10px_28px_rgba(0,0,0,0.06)]">
               <div>
-                <p className="text-xs text-[#86868b] mb-1">预测落点</p>
+                <p className="text-xs text-[#86868b] mb-1">当前模型落点</p>
                 <p className="text-4xl font-bold text-[#1e8e3e] font-mono">~{predictedCenter}</p>
                   <p className="text-xs text-[#86868b] mt-1">
-                    基准 ~{Math.round(baselineMu)} · 全程 {apiPace.toFixed(1)} / 近24h {recentRate.paceDaily.toFixed(0)} 条/天
+                    时间加权 · 近24h加速情景 ~{Math.round(mu)} · 全程 {apiPace.toFixed(1)} / 近24h {recentRate.paceDaily.toFixed(0)} 条/天
                   </p>
               </div>
               <div className="text-right">
@@ -1568,6 +1568,8 @@ export default function App() {
 
             {analysisData.length > 0 && currentMarket && (
               <LandingCompass
+                marketSlug={currentMarket.slug}
+                marketStartDate={currentTracking?.startDate}
                 candidates={analysisData.map((item) => ({
                   range: item.range,
                   min: item.parsed?.min ?? 0,
