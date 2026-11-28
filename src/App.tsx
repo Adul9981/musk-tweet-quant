@@ -22,6 +22,7 @@ import { PositionManager } from './components/PositionManager';
 import type { Position } from './components/PositionManager';
 import { TelegramAlerts, useTelegramAlerts } from './components/TelegramAlerts';
 import AssistantWidget from './components/AssistantWidget';
+import LandingCompass from './components/LandingCompass';
 import type { PriceSnapshot } from './components/ProbabilityChart';
 // ProbabilityChart component kept for potential future use; tab removed
 
@@ -1564,6 +1565,25 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {analysisData.length > 0 && currentMarket && (
+              <LandingCompass
+                candidates={analysisData.map((item) => ({
+                  range: item.range,
+                  min: item.parsed?.min ?? 0,
+                  max: item.parsed?.max ?? 0,
+                  price: item.price,
+                  modelProb: item.realProb,
+                  vr: item.price > 0 ? item.realProb / item.price : 0,
+                  isCenter: item.isCenter,
+                }))}
+                positions={positions.filter((position) => position.marketSlug === currentMarket.slug)}
+                remainingHours={totalRemainingH}
+                currentTweetCount={currentTweetCount}
+                predictedCenter={predictedCenter}
+                onOpenPositions={() => setActiveTab('positions')}
+              />
+            )}
 
             {/* ── 第三行：左=每日热力色块，右=区间定价 ── */}
             <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">

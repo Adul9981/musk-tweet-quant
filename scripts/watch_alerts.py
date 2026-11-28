@@ -485,6 +485,21 @@ def send_center_drift(market, rows, center, old_center, old_mu, mu, meta):
     return send_tg(message)
 
 
+def send_snapshot(market, rows, center, mu, stats):
+    message = (
+        "📊 *Musk 当前赔率快照*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"期次：{market['title']}\n"
+        f"累计推文：{stats.get('total', 0)} 条  动态落点：~{mu:.0f} 条\n"
+        f"剩余：{market['hours_remaining']:.1f} 小时  中心：`{center['range']}`\n\n"
+        f"🎯 *中心与相邻区间*\n{format_coverage(rows, center)}\n\n"
+        f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
+        "说明：买价取 Gamma bestAsk；最后价和价差会与 Polymarket 页面略有差异。\n"
+        f"[打开市场]({market['event_url']})"
+    )
+    return send_tg(message)
+
+
 def send_watch(market, row, mu, rows, center):
     no_price = max(0.0, 100.0 - row["price"])
     message = (
@@ -722,7 +737,22 @@ def main():
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--snapshot", action="store_true")
     argv = parser.parse_args()
+
+    if argv.snapshot:
+        event = discover_active_event()
+        if not event:
+            raise RuntimeError("no active Elon tweet market found")
+        market = normalize_market(event)
+        tracking = fetch_matching_tracking(market)
+        mu, _meta, stats = compute_market_mu(tracking)
+        rows = analyze_ranges(market, mu)
+        center = center_row(rows, mu)
+        if not center:
+            raise RuntimeError("cannot determine center range")
+        print("sent", send_snapshot(market, rows, center, mu, stats))
+        return
 
     if argv.once:
         try:
