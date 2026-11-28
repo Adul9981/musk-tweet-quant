@@ -149,14 +149,37 @@ def normalize_market(event):
         prices = parse_json_field(market.get("outcomePrices"))
         token_ids = parse_json_field(market.get("clobTokenIds"))
         try:
-            price = round(float(prices[0]) * 100, 2)
+            outcome_price = round(float(prices[0]) * 100, 2)
         except (IndexError, TypeError, ValueError):
+            continue
+        def cents(value):
+            try:
+                return round(float(value) * 100, 2) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        best_bid = cents(market.get("bestBid"))
+        best_ask = cents(market.get("bestAsk"))
+        last_price = cents(market.get("lastTradePrice"))
+        spread_value = cents(market.get("spread"))
+        change24h = cents(market.get("oneDayPriceChange"))
+        price = next(
+            (value for value in (best_ask, last_price, outcome_price) if value and value > 0),
+            None,
+        )
+        if price is None:
             continue
         ranges.append(
             {
                 "range": label,
                 "parsed": (low, high),
                 "price": price,
+                "outcome_price": outcome_price,
+                "best_bid": best_bid,
+                "best_ask": best_ask,
+                "last_price": last_price,
+                "spread": spread_value,
+                "change24h": change24h,
                 "liquidity": float(market.get("liquidity") or 0),
                 "slug": market.get("slug") or "",
                 "token_id": token_ids[0] if token_ids else None,
@@ -372,11 +395,40 @@ def format_coverage(rows, center):
     lines = []
     for row in coverage_rows(rows, center):
         marker = " ◀ 中心" if center and row["range"] == center["range"] else ""
+        last = f" / 最后 {row['last_price']:.1f}¢" if row.get("last_price") else ""
+        spread_value = f" / 价差 {row['spread']:.1f}¢" if row.get("spread") is not None else ""
         lines.append(
-            f"`{row['range']}`  YES {row['price']:.1f}¢  "
-            f"概率 {row['model_probability']:.1f}%  VR {row['vr']:.2f}{marker}"
+            f"`{row['range']}`  买价 {row['price']:.1f}¢{last}{spread_value}  "
+            f"模型 {row['model_probability']:.1f}%  VR {row['vr']:.2f}{marker}"
         )
     return "\n".join(lines) if lines else "当前区间数据不足"
+
+
+def format_odds_advice(rows, center):
+    if not center:
+        return "暂无足够盘口数据"
+    ordered = coverage_rows(rows, center)
+    center_vr = center["vr"]
+    center_price = center["price"]
+    best = max(ordered, key=lambda row: row["vr"]) if ordered else center
+    lines = []
+    if center_vr >= 1.2 and center_price <= 35:
+        lines.append("• 中心区间价格与模型相对匹配，可作为首要观察仓。")
+    elif center_vr < 1.0:
+        lines.append("• 中心区间相对偏贵，不建议只因是中心就追价。")
+    else:
+        lines.append("• 中心区间只能算中性，等待价格回落或相邻区间更优机会。")
+    if best["range"] != center["range"] and best["vr"] > center_vr + 0.15:
+        lines.append(
+            f"• 相邻区间 `{best['range']}` 的 VR {best['vr']:.2f}x 更高，可优先比较。"
+        )
+    lower = ordered[0] if ordered and ordered[0]["range"] != center["range"] else None
+    if lower and lower["price"] <= 20:
+        lines.append(
+            f"• 下方保护候选 `{lower['range']}`：{lower['price']:.1f}¢，VR {lower['vr']:.2f}x。"
+        )
+    lines.append("• 先看买价、价差和盘口深度，再决定仓位；不构成自动下单指令。")
+    return "\n".join(lines)
 
 
 def send_entry_window(market, rows, center, mu, stats, meta):
@@ -389,6 +441,7 @@ def send_entry_window(market, rows, center, mu, stats, meta):
         f"当前推文：{stats.get('total', 0)} 条  预测落点：~{mu:.0f} 条\n"
         f"近期节奏：{daily:.0f} 条/天（偏差 {deviation:+.0f}%）\n\n"
         f"🎯 *当前覆盖结构*\n{format_coverage(rows, center)}\n\n"
+        f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
         "📚 *历史回测参考（近13期）*\n"
         "• T-3：±1档覆盖 54%\n"
         "• T-2：±1档覆盖 69%\n"
@@ -422,6 +475,7 @@ def send_center_drift(market, rows, center, old_center, old_mu, mu, meta):
         f"剩余时间：{market['hours_remaining']:.1f} 小时\n"
         f"近期节奏偏差：{float(meta.get('deviation_pct') or 0):+.0f}%\n\n"
         f"📋 *更新后的关注结构*\n{format_coverage(rows, center)}\n\n"
+        f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
         "历史参考：T-1 ±1档覆盖约85%，但中心单档仅约38%，"
         "因此优先检查中心上下相邻区间，不要把注意力只放在单一区间。\n\n"
         "⚠️ 这是区间变化提醒，不是自动买入指令。\n"
@@ -431,7 +485,7 @@ def send_center_drift(market, rows, center, old_center, old_mu, mu, meta):
     return send_tg(message)
 
 
-def send_watch(market, row, mu):
+def send_watch(market, row, mu, rows, center):
     no_price = max(0.0, 100.0 - row["price"])
     message = (
         "👀 *低价区间进入关注区*\n"
@@ -441,6 +495,7 @@ def send_watch(market, row, mu):
         f"YES：{row['price']:.1f}¢  NO：{no_price:.0f}¢\n"
         f"模型概率：{row['model_probability']:.1f}%  VR：{row['vr']:.2f}x\n"
         f"当前落点：~{mu:.0f}条  剩余：{market['hours_remaining']:.1f}h\n\n"
+        f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
         "状态：价格已进入低价观察区，先观察是否止跌，不追跌。\n"
         "数据：Gamma 价格 + 同周期 xtracker 计数\n"
         f"[打开市场]({market['event_url']})"
@@ -448,7 +503,7 @@ def send_watch(market, row, mu):
     return send_tg(message)
 
 
-def send_rebound(market, row, mu, recent_low):
+def send_rebound(market, row, mu, recent_low, rows, center):
     rise = row["price"] - recent_low["price"]
     low_time = datetime.fromtimestamp(recent_low["ts"], timezone.utc).astimezone(
         timezone.utc
@@ -462,6 +517,7 @@ def send_rebound(market, row, mu, recent_low):
         f"反弹：+{rise:.1f}¢  低点时间：{low_time:%H:%M} UTC\n"
         f"模型概率：{row['model_probability']:.1f}%  VR：{row['vr']:.2f}x\n"
         f"当前落点：~{mu:.0f}条  剩余：{market['hours_remaining']:.1f}h\n\n"
+        f"💰 *赔率判断*\n{format_odds_advice(rows, center)}\n\n"
         "⚠️ 这是关注提醒，不是自动买入。请检查盘口深度、最新推文节奏和仓位上限。\n"
         "数据：Gamma 价格 + 同周期 xtracker 计数\n"
         f"[打开市场]({market['event_url']})"
@@ -630,9 +686,9 @@ def run_once(dry_run=False, verbose=False):
         delivered = True
         if not dry_run:
             delivered = (
-                send_rebound(market, row, mu, recent_low)
+                send_rebound(market, row, mu, recent_low, rows, center)
                 if kind == "rebound"
-                else send_watch(market, row, mu)
+                else send_watch(market, row, mu, rows, center)
             )
         signal = {
             "ts": now_text,

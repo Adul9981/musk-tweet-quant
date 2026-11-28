@@ -33,6 +33,12 @@ interface RangeData {
   liquidity: number;
   slug: string;
   tokenId?: string;  // CLOB YES-token ID, for historical price lookup
+  outcomePrice?: number;
+  bestBid?: number;
+  bestAsk?: number;
+  lastPrice?: number;
+  spread?: number;
+  change24h?: number;
 }
 
 interface MarketData {
@@ -56,6 +62,8 @@ interface TrackingStats {
   todayTotal: number;
   daysTotal: number;
   daily: Array<{ date: string; count: number }>;
+  recent24?: number;
+  recentPace?: number;
 }
 
 interface Tracking {
@@ -222,12 +230,24 @@ function parseGammaEvent(event: any, slugHint?: string): MarketData | null {
     .map((m: any) => {
       const match = (m.question || '').match(/(\d+-\d+|\d+\+)/);
       if (!match) return null;
-      let price: number | null = null;
+      let outcomePrice: number | null = null;
+      let bestBid: number | null = null;
+      let bestAsk: number | null = null;
+      let lastPrice: number | null = null;
+      let spread: number | null = null;
+      let change24h: number | null = null;
       try {
         const prices = typeof m.outcomePrices === 'string'
           ? JSON.parse(m.outcomePrices) : (m.outcomePrices ?? []);
-        price = prices[0] != null ? Math.round(parseFloat(prices[0]) * 1000) / 10 : null;
+        outcomePrice = prices[0] != null ? Math.round(parseFloat(prices[0]) * 1000) / 10 : null;
       } catch { /* ignore */ }
+      bestBid = m.bestBid != null ? Math.round(parseFloat(m.bestBid) * 1000) / 10 : null;
+      bestAsk = m.bestAsk != null ? Math.round(parseFloat(m.bestAsk) * 1000) / 10 : null;
+      lastPrice = m.lastTradePrice != null ? Math.round(parseFloat(m.lastTradePrice) * 1000) / 10 : null;
+      spread = m.spread != null ? Math.round(parseFloat(m.spread) * 1000) / 10 : null;
+      change24h = m.oneDayPriceChange != null ? Math.round(parseFloat(m.oneDayPriceChange) * 1000) / 10 : null;
+      const price = bestAsk ?? lastPrice ?? outcomePrice;
+      if (price === null) return null;
       if (price === null) return null;
       // Extract YES-side token ID for CLOB historical price lookup
       let tokenId: string | undefined;
@@ -239,6 +259,12 @@ function parseGammaEvent(event: any, slugHint?: string): MarketData | null {
       return {
         range: match[1],
         price,
+        outcomePrice: outcomePrice ?? undefined,
+        bestBid: bestBid ?? undefined,
+        bestAsk: bestAsk ?? undefined,
+        lastPrice: lastPrice ?? undefined,
+        spread: spread ?? undefined,
+        change24h: change24h ?? undefined,
         liquidity: parseFloat(m.liquidity ?? 0),
         slug: m.slug ?? '',
         tokenId,
@@ -289,14 +315,28 @@ async function discoverElonMarkets(): Promise<MarketData[]> {
             ranges: (m.ranges ?? []).map((r: any) => ({
               range: r.range,
               price: r.price ?? 0,
+              outcomePrice: r.outcomePrice,
+              bestBid: r.bestBid,
+              bestAsk: r.bestAsk,
+              lastPrice: r.lastPrice,
+              spread: r.spread,
+              change24h: r.change24h,
               liquidity: parseFloat(r.liquidity ?? 0),
               slug: r.slug ?? '',
+              tokenId: r.tokenId,
             })),
             top_ranges: (m.top_ranges ?? []).map((r: any) => ({
               range: r.range,
               price: r.price ?? 0,
+              outcomePrice: r.outcomePrice,
+              bestBid: r.bestBid,
+              bestAsk: r.bestAsk,
+              lastPrice: r.lastPrice,
+              spread: r.spread,
+              change24h: r.change24h,
               liquidity: parseFloat(r.liquidity ?? 0),
               slug: r.slug ?? '',
+              tokenId: r.tokenId,
             })),
             scraped_at: m.scraped_at ?? new Date().toISOString(),
           })) as MarketData[];
@@ -688,11 +728,13 @@ export default function App() {
     fetchGistHistory();
     fetchHeatmapPanel(); // proactively load heatmap so session panel shows on first visit
 
-    const marketInterval = setInterval(fetchMarketData, 5 * 60 * 1000);
+    const marketInterval = setInterval(fetchMarketData, 60 * 1000);
+    const trackerInterval = setInterval(fetchTrackerData, 60 * 1000);
     const histInterval = setInterval(fetchGistHistory, 10 * 60 * 1000);
     const heatmapInterval = setInterval(fetchHeatmapPanel, 20 * 60 * 1000); // refresh every 20 min
     return () => {
       clearInterval(marketInterval);
+      clearInterval(trackerInterval);
       clearInterval(histInterval);
       clearInterval(heatmapInterval);
     };
@@ -767,7 +809,48 @@ export default function App() {
   const T = remainingHours;
   const R = apiPace;
   const E_rem = R * (T / 24);
-  const mu = C + E_rem;
+  const baselineMu = C + E_rem;
+
+  // Use the same recent-activity blend as the server-side alert model.
+  const recentRate = useMemo(() => {
+    const nowMs = Date.now();
+    const periodStartMs = currentTracking?.startDate
+      ? new Date(currentTracking.startDate).getTime()
+      : nowMs - 7 * 86400000;
+    const cutoffMs = Math.max(periodStartMs, nowMs - 24 * 3600000);
+    let count = 0;
+    for (const point of heatmapData) {
+      const ts = Date.parse(`${point.date}T${String(point.hour).padStart(2, '0')}:00:00+08:00`);
+      if (Number.isFinite(ts) && ts >= cutoffMs && ts <= nowMs) count += point.count;
+    }
+    const hours = Math.max(1, (nowMs - cutoffMs) / 3600000);
+    const serverRecentPace = Number(currentTracking?.stats?.recentPace);
+    return {
+      count,
+      hours,
+      paceDaily: Number.isFinite(serverRecentPace) && serverRecentPace > 0
+        ? serverRecentPace
+        : count / hours * 24,
+    };
+  }, [heatmapData, currentTracking?.startDate, currentTracking?.stats?.recentPace]);
+
+  const mu = useMemo(() => {
+    if (!currentTracking?.stats || R <= 0 || T <= 0) return baselineMu;
+    const overallPerHour = R / 24;
+    const recentPerHour = recentRate.paceDaily / 24;
+    const blendedPerHour = 0.6 * recentPerHour + 0.4 * overallPerHour;
+    const currentMu = C + blendedPerHour * T;
+    const periodStart = currentTracking.startDate
+      ? new Date(currentTracking.startDate).getTime()
+      : Date.now() - 7 * 86400000;
+    const periodEnd = currentTracking.endDate
+      ? new Date(currentTracking.endDate).getTime()
+      : Date.now() + T * 3600000;
+    const totalHours = Math.max(1, (periodEnd - periodStart) / 3600000);
+    const elapsedHours = Math.max(1, totalHours - T);
+    const weight = Math.min(0.8, elapsedHours / totalHours * 1.2);
+    return weight * currentMu + (1 - weight) * baselineMu;
+  }, [C, R, T, baselineMu, recentRate, currentTracking]);
 
   // ── 时间加权 µ（按剩余小时活跃权重加权）─────────────────────────────────────
   const timeWeightedMu = useMemo(() => {
@@ -1449,7 +1532,9 @@ export default function App() {
               <div>
                 <p className="text-xs text-[#86868b] mb-1">预测落点</p>
                 <p className="text-4xl font-bold text-[#1e8e3e] font-mono">~{predictedCenter}</p>
-                <p className="text-xs text-[#86868b] mt-1">条 · 日均 <span className="text-[#1d1d1f] font-mono">{apiPace.toFixed(1)}</span> 条/天</p>
+                  <p className="text-xs text-[#86868b] mt-1">
+                    基准 ~{Math.round(baselineMu)} · 全程 {apiPace.toFixed(1)} / 近24h {recentRate.paceDaily.toFixed(0)} 条/天
+                  </p>
               </div>
               <div className="text-right">
                 <p className="text-xs text-[#86868b] mb-1">预测精准度</p>

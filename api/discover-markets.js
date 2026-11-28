@@ -59,15 +59,41 @@ function parseEvent(event, slug) {
       const range = extractRange(m.question || '');
       if (!range) return null;
       let price = null;
+      let outcomePrice = null;
+      let bestBid = null;
+      let bestAsk = null;
+      let lastPrice = null;
+      let spread = null;
+      let change24h = null;
       try {
         const prices = typeof m.outcomePrices === 'string'
           ? JSON.parse(m.outcomePrices)
           : (m.outcomePrices ?? []);
-        price = prices[0] != null ? Math.round(parseFloat(prices[0]) * 1000) / 10 : null;
+        outcomePrice = prices[0] != null ? Math.round(parseFloat(prices[0]) * 1000) / 10 : null;
+      } catch { /* ignore */ }
+      bestBid = m.bestBid != null ? Math.round(parseFloat(m.bestBid) * 1000) / 10 : null;
+      bestAsk = m.bestAsk != null ? Math.round(parseFloat(m.bestAsk) * 1000) / 10 : null;
+      lastPrice = m.lastTradePrice != null ? Math.round(parseFloat(m.lastTradePrice) * 1000) / 10 : null;
+      spread = m.spread != null ? Math.round(parseFloat(m.spread) * 1000) / 10 : null;
+      change24h = m.oneDayPriceChange != null ? Math.round(parseFloat(m.oneDayPriceChange) * 1000) / 10 : null;
+      price = bestAsk ?? lastPrice ?? outcomePrice;
+      let tokenId = null;
+      try {
+        const ids = typeof m.clobTokenIds === 'string'
+          ? JSON.parse(m.clobTokenIds)
+          : (m.clobTokenIds ?? []);
+        tokenId = ids[0] ?? null;
       } catch { /* ignore */ }
       return {
         range,
         price,
+        outcomePrice,
+        bestBid,
+        bestAsk,
+        lastPrice,
+        spread,
+        change24h,
+        tokenId,
         liquidity: parseFloat(m.liquidity ?? 0),
         slug: m.slug ?? '',
       };
@@ -94,13 +120,13 @@ function parseEvent(event, slug) {
 
 // Simple in-process cache (persists across warm invocations on Vercel)
 let cache = { data: null, ts: 0 };
-const CACHE_TTL = 4 * 60 * 1000; // 4 minutes
+const CACHE_TTL = 60 * 1000;
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).end();
 
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'public, s-maxage=240, stale-while-revalidate=60');
+  res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=60');
 
   const forceRefresh = req.query.refresh === '1';
   const now = Date.now();

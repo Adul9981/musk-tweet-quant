@@ -20,7 +20,7 @@ const MONTHS = [
 ];
 
 let _cache = { data: null, ts: 0 };
-const CACHE_TTL = 5 * 60 * 1000;
+const CACHE_TTL = 60 * 1000;
 
 // ── Gamma：候选 slug ────────────────────────────────────────
 function candidateSlugs() {
@@ -129,7 +129,18 @@ async function fetchFromXtrackerPosts(startDate, endDate) {
   const json = await resp.json();
   const posts = json.data || [];
   if (!posts.length) throw new Error('xtracker posts: no data');
-  return posts.length;
+  const nowMs = Date.now();
+  const recent24 = posts.filter((post) => {
+    const ts = new Date(post.createdAt).getTime();
+    return Number.isFinite(ts) && ts >= nowMs - 24 * 3600000;
+  }).length;
+  const todayBj = new Date(nowMs + 8 * 3600000).toISOString().split('T')[0];
+  const todayTotal = posts.filter((post) => {
+    const ts = new Date(post.createdAt).getTime();
+    if (!Number.isFinite(ts)) return false;
+    return new Date(ts + 8 * 3600000).toISOString().split('T')[0] === todayBj;
+  }).length;
+  return { count: posts.length, recent24, todayTotal };
 }
 
 // ── 数据源 B：polystrike.xyz（fallback）─────────────────────
@@ -199,6 +210,8 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=60');
+
   if (_cache.data && Date.now() - _cache.ts < CACHE_TTL) {
     return res.status(200).json({ ..._cache.data, fromCache: true });
   }
@@ -232,6 +245,7 @@ export default async function handler(req, res) {
         let dataSource = 'unknown';
         const daily = [];
         let todayTotal = 0;
+        let recent24 = 0;
 
         // 路径 A：polystrike oracle_counter（主力）— 与 Polymarket 官方计数完全一致
         if (polystrikeData) {
@@ -253,22 +267,32 @@ export default async function handler(req, res) {
         // 路径 B：xtracker 官方 posts API（备用）
         if (dataSource === 'unknown') {
           try {
-            total = await fetchFromXtrackerPosts(market.startDate, market.endDate);
+            const postStats = await fetchFromXtrackerPosts(market.startDate, market.endDate);
+            total = postStats.count;
+            recent24 = postStats.recent24;
+            todayTotal = postStats.todayTotal;
             dataSource = 'xtracker-posts';
             console.log(`[xtracker-posts] ${market.slug}: ${total}条`);
           } catch (e) {
             console.warn(`[xtracker-posts] failed for ${market.slug}:`, e.message);
           }
+        } else {
+          try {
+            const postStats = await fetchFromXtrackerPosts(market.startDate, market.endDate);
+            recent24 = postStats.recent24;
+            todayTotal = postStats.todayTotal;
+          } catch { /* recent pace stays unavailable */ }
         }
 
         // 注意：twitterapi.io 已移除，它的计数不符合 Polymarket 规则（含回复/引用）
 
         const pace = Math.round(total / elapsedDays);
+        const recentPace = Math.round(recent24);
 
         return {
           ...market,
           stats: {
-            total, pace, percentComplete,
+            total, pace, percentComplete, recent24, recentPace,
             daysElapsed:   Math.floor(elapsedDays),
             daysRemaining, hoursRemaining,
             daysTotal:     Math.round(daysTotal),
