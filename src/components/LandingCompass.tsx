@@ -71,10 +71,10 @@ export default function LandingCompass({
   }, [display.length, pulseIndex]);
 
   const heldRanges = new Set(positions.map((position) => position.range));
-  const core = display.slice(0, 3);
+  const core = ranked.slice(0, 3);
   const covered = core.filter((candidate) => heldRanges.has(candidate.range));
   const uncovered = core.filter((candidate) => !heldRanges.has(candidate.range));
-  const topCoverage = ranked.reduce((sum, candidate) => sum + candidate.modelProb, 0);
+  const topCoverage = core.reduce((sum, candidate) => sum + candidate.modelProb, 0);
 
   if (display.length === 0) return null;
 
