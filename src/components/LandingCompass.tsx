@@ -32,7 +32,7 @@ interface LandingSample {
 type LandingHistory = Record<string, LandingSample[]>;
 
 const STORAGE_KEY = 'musk_landing_history_v2';
-const SAMPLE_INTERVAL_MS = 5 * 60 * 1000;
+const SAMPLE_INTERVAL_MS = 30 * 60 * 1000;
 
 function loadHistory(): LandingHistory {
   try {
@@ -179,7 +179,7 @@ export default function LandingCompass({
           <div>
             <h2 className="text-sm font-bold text-[#1d1d1f]">落点变化地图</h2>
             <p className="text-[11px] text-[#86868b] mt-0.5">
-              每个时间点只取一个模型落点；频次来自本机每 5 分钟采样
+              每个时间点只取一个模型落点；每30分钟采样，落点变化时立即记录
             </p>
           </div>
         </div>
