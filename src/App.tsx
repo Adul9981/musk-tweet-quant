@@ -1706,11 +1706,11 @@ export default function App() {
 
               // 中心落点仓：µ落在哪个区间就选哪个
               const centerRange = rangeSignals.find(r =>
-                (r.parsed?.min ?? 0) <= mu && mu <= (r.parsed?.max ?? 0)
+                (r.parsed?.min ?? 0) <= predictedCenter && predictedCenter <= (r.parsed?.max ?? 0)
               ) ?? (rangeSignals.length > 0
                 ? rangeSignals.reduce((a, b) =>
-                    Math.abs(((a.parsed?.min??0)+(a.parsed?.max??0))/2 - mu) <
-                    Math.abs(((b.parsed?.min??0)+(b.parsed?.max??0))/2 - mu) ? a : b)
+                    Math.abs(((a.parsed?.min??0)+(a.parsed?.max??0))/2 - predictedCenter) <
+                    Math.abs(((b.parsed?.min??0)+(b.parsed?.max??0))/2 - predictedCenter) ? a : b)
                 : null);
 
               // 保护仓：中心区间上方1档 + 下方1档
@@ -1777,7 +1777,7 @@ export default function App() {
                             <div className="flex items-center gap-2">
                               <span className="text-[10px] text-emerald-500">🎯 中心落点仓</span>
                               <span className="font-mono text-sm font-bold text-white">{centerRange.range}</span>
-                              <span className="text-[10px] text-slate-500">µ≈{Math.round(mu)}条</span>
+                              <span className="text-[10px] text-slate-500">µ≈{predictedCenter}条</span>
                             </div>
                             <div className="flex items-center gap-3">
                               <span className="text-xs text-slate-300">YES {centerRange.price.toFixed(0)}¢</span>
