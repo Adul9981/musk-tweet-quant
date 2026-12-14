@@ -23,6 +23,7 @@ from musk_tgbot import (
     poisson_prob,
     send_tg,
 )
+from landing_history import update_market
 
 
 GAMMA = "https://gamma-api.polymarket.com"
@@ -583,6 +584,20 @@ def run_once(dry_run=False, verbose=False):
 
     center = center_row(rows, mu)
     now_ts = int(utc_now().timestamp())
+    try:
+        if center:
+            update_market(
+                market["slug"],
+                market["title"],
+                market["start_date"],
+                market["end_date"],
+                center["range"],
+                mu,
+                market["hours_remaining"],
+            )
+    except Exception as exc:
+        # History publishing must never block the price/center alerts.
+        print(f"[landing-history-error] {exc}", flush=True)
     state["mu_history"] = [
         point
         for point in state["mu_history"]
