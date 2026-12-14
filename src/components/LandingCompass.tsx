@@ -163,7 +163,7 @@ export default function LandingCompass({
     if (showLoading) setLoading(true);
     try {
       const response = await fetch(
-        `/api/landing-history?market=${encodeURIComponent(marketSlug)}&t=${Date.now()}`,
+        `/api/gist-data?mode=landing-history&market=${encodeURIComponent(marketSlug)}&t=${Date.now()}`,
         { cache: 'no-store', signal: AbortSignal.timeout(10000) },
       );
       const payload = await response.json();
@@ -187,7 +187,7 @@ export default function LandingCompass({
       if (showLoading) setLoading(true);
       try {
         const response = await fetch(
-          `/api/landing-history?market=${encodeURIComponent(marketSlug)}&t=${Date.now()}`,
+            `/api/gist-data?mode=landing-history&market=${encodeURIComponent(marketSlug)}&t=${Date.now()}`,
           { cache: 'no-store', signal: AbortSignal.timeout(10000) },
         );
         const payload = await response.json();
