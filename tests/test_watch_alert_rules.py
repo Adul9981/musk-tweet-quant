@@ -202,6 +202,32 @@ class WatchAlertRulesTest(unittest.TestCase):
         self.assertIn("当前累计：319 条", captured[1])
         self.assertIn("D · 末期追赶型", captured[1])
 
+    def test_morphology_uses_recorded_hourly_state(self):
+        base = int(time.time()) - 6 * 3600
+        primary_history = [
+            {"ts": base + hour * 3600, "price": price}
+            for hour, price in enumerate([4, 4, 5, 6, 12, 25])
+        ]
+        comparison_history = [
+            {"ts": base + hour * 3600, "price": 55}
+            for hour in range(6)
+        ]
+        state = {
+            "ranges": {
+                "320-339": {"history": primary_history},
+                "300-319": {"history": comparison_history},
+            }
+        }
+        result = alerts.morphology_for_pair(
+            self.row,
+            self.center,
+            {},
+            state,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["window_hours"], 6)
+        self.assertIn(result["code"], {"D", "E"})
+
 
 if __name__ == "__main__":
     unittest.main()

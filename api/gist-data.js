@@ -58,54 +58,11 @@ async function landingHistory(req, res) {
   }
 }
 
-async function clobHistory(req, res) {
-  const url = new URL(req.url || '/api/gist-data', 'https://musk.local');
-  const tokenId = String(url.searchParams.get('market') || '').trim();
-  const interval = String(url.searchParams.get('interval') || '1w').trim();
-  const fidelity = Number(url.searchParams.get('fidelity') || 60);
-  const allowedIntervals = new Set(['1d', '1w', 'max']);
-
-  if (!/^\d{20,}$/.test(tokenId) || !allowedIntervals.has(interval)) {
-    return res.status(400).json({ error: 'invalid CLOB history parameters' });
-  }
-  if (!Number.isInteger(fidelity) || fidelity < 1 || fidelity > 60) {
-    return res.status(400).json({ error: 'invalid fidelity' });
-  }
-
-  try {
-    const upstream = new URL('https://clob.polymarket.com/prices-history');
-    upstream.searchParams.set('market', tokenId);
-    upstream.searchParams.set('interval', interval);
-    upstream.searchParams.set('fidelity', String(fidelity));
-    const response = await fetch(upstream, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'Mozilla/5.0 MuskTweetQuant morphological proxy',
-      },
-      signal: AbortSignal.timeout(9000),
-    });
-    if (!response.ok) {
-      throw new Error(`CLOB returned ${response.status}`);
-    }
-    const payload = await response.json();
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
-    return res.status(200).json(payload);
-  } catch (error) {
-    console.error('[clob-history] upstream failed', error);
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(502).json({ error: 'CLOB price history unavailable' });
-  }
-}
-
 export default async function handler(req, res) {
   const mode = new URL(req.url || '/api/gist-data', 'https://musk.local')
     .searchParams.get('mode');
   if (mode === 'landing-history') {
     return landingHistory(req, res);
-  }
-  if (mode === 'clob-history') {
-    return clobHistory(req, res);
   }
 
   res.setHeader('Access-Control-Allow-Origin', '*');

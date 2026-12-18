@@ -30,10 +30,6 @@ from landing_history import update_market
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
 XTRACKER = "https://xtracker.polymarket.com"
-CLOB_HISTORY_PROXY = os.environ.get(
-    "MUSK_CLOB_HISTORY_PROXY",
-    "https://musk-tweet-quant-rtmv.vercel.app/api/gist-data",
-)
 STATE_DIR = Path(os.environ.get("MUSK_ALERT_STATE_DIR", "/var/lib/musk-quant"))
 STATE_FILE = STATE_DIR / "watch-state.json"
 EVENTS_FILE = STATE_DIR / "watch-events.jsonl"
@@ -399,35 +395,6 @@ def clob_history(token_id: str, limit_minutes: int = 180):
     ]
 
 
-def clob_hourly_history(token_id: str, hours: int = 50):
-    """Fetch hourly history for the morphology classifier."""
-    if not token_id:
-        return []
-    payload = None
-    proxy_url = (
-        f"{CLOB_HISTORY_PROXY}?mode=clob-history&market={token_id}"
-        "&interval=1w&fidelity=60"
-    )
-    try:
-        payload = fetch_json(proxy_url, timeout=10)
-    except Exception:
-        payload = None
-    if not payload or not payload.get("history"):
-        since = int(utc_now().timestamp() - hours * 3600)
-        url = (
-            f"{CLOB}/prices-history?market={token_id}&interval=1w"
-            f"&fidelity=60&startTs={since}"
-        )
-        try:
-            payload = fetch_json(url, timeout=8)
-        except Exception:
-            return []
-    return [
-        {"ts": int(point["t"]) * 1000, "price": float(point["p"])}
-        for point in payload.get("history", [])
-    ]
-
-
 def predict_morphology(candidate_history, comparison_history):
     """Port the site's six-shape heuristic classifier to the alert service.
 
@@ -504,6 +471,7 @@ def predict_morphology(candidate_history, comparison_history):
         "code": code,
         "name": MORPHOLOGY_NAMES[code],
         "confidence": round(min(0.92, score) * 100),
+        "window_hours": length,
         "reason": reasons[code],
         "action": MORPHOLOGY_ACTIONS[code],
         "second": second,
@@ -512,33 +480,30 @@ def predict_morphology(candidate_history, comparison_history):
     }
 
 
-def morphology_for_pair(primary, comparison, cache):
-    """Run the morphology classifier for a candidate against a reference row."""
+def morphology_for_pair(primary, comparison, cache, state):
+    """Run the morphology classifier on alert-service recorded price history."""
     if not primary or not comparison or primary["range"] == comparison["range"]:
         return None
-    for key, row in (("primary", primary), ("comparison", comparison)):
-        cache_key = (key, row.get("token_id"))
-        if cache_key not in cache:
-            cache[cache_key] = (
-                clob_hourly_history(row.get("token_id"))
-                if row.get("token_id")
-                else []
-            )
-    primary_points = cache[("primary", primary.get("token_id"))]
-    comparison_points = cache[("comparison", comparison.get("token_id"))]
-    if not primary_points or not comparison_points:
-        return None
+    state_ranges = state.get("ranges") or {}
 
-    primary_map = {
-        round(point["ts"] / 3_600_000): point["price"] for point in primary_points
-    }
-    comparison_map = {
-        round(point["ts"] / 3_600_000): point["price"]
-        for point in comparison_points
-    }
+    def hourly_map(range_name):
+        history = (state_ranges.get(range_name) or {}).get("history") or []
+        by_hour = {}
+        for point in history:
+            try:
+                hour = int(point["ts"]) // 3600
+                price = float(point["price"]) / 100
+            except (KeyError, TypeError, ValueError):
+                continue
+            by_hour[hour] = price
+        return by_hour
+
+    primary_map = hourly_map(primary["range"])
+    comparison_map = hourly_map(comparison["range"])
     common_hours = sorted(set(primary_map) & set(comparison_map))[-48:]
     if len(common_hours) < 4:
         return None
+    cache["window_hours"] = len(common_hours)
     return predict_morphology(
         [primary_map[hour] for hour in common_hours],
         [comparison_map[hour] for hour in common_hours],
@@ -584,9 +549,17 @@ def row_progress(row, total, hours_remaining):
 def format_morphology(pattern):
     if not pattern:
         return "形态参考：有效小时历史不足，暂不判断"
+    window = int(pattern.get("window_hours") or 0)
+    window_text = (
+        f" · 近{window}h短窗"
+        if 0 < window < 48
+        else " · 近48h"
+        if window
+        else ""
+    )
     return (
         f"形态参考：`{pattern['code']} · {pattern['name']}`"
-        f"（{pattern['confidence']}%）\n"
+        f"（{pattern['confidence']}%{window_text}）\n"
         f"• {pattern['reason']}\n"
         f"• {pattern['action']}\n"
         f"• 次可能：{pattern['second']} · {pattern['second_name']}（启发式，待验证）"
@@ -1338,7 +1311,8 @@ def run_once(dry_run=False, verbose=False):
                 if ts >= utc_now().timestamp() - 6 * 3600
             ]
         history.append({"ts": int(utc_now().timestamp()), "price": row["price"]})
-        range_state["history"] = history[-420:]
+        # Keep 48h of minute observations; morphology resamples them hourly.
+        range_state["history"] = history[-2880:]
 
         midpoint = sum(row["parsed"]) / 2
         within_mu_path = abs(midpoint - mu) <= 60
@@ -1483,7 +1457,9 @@ def run_once(dry_run=False, verbose=False):
                 )
             continue
         pattern = (
-            morphology_for_pair(row, center, morphology_cache) if center else None
+            morphology_for_pair(row, center, morphology_cache, state)
+            if center
+            else None
         )
         delivered = True
         if not dry_run:
@@ -1557,7 +1533,9 @@ def run_once(dry_run=False, verbose=False):
     ):
         top = radar_candidates[0]
         pattern = (
-            morphology_for_pair(top, center, morphology_cache) if center else None
+            morphology_for_pair(top, center, morphology_cache, state)
+            if center
+            else None
         )
         delivered = True
         if not dry_run:
